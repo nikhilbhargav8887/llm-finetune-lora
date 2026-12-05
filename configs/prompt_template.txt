@@ -1,0 +1,7 @@
+Classify the following customer support ticket into exactly one of these categories:
+{categories}
+
+Respond with a JSON object containing a single key "category".
+
+Ticket:
+{ticket_text}
