@@ -23,7 +23,33 @@ _TODO: Describe the base model, LoRA/QLoRA configuration, training hyperparamete
 
 ## Results
 
-_TODO: Add evaluation metrics and comparisons once training and evaluation are completed._
+### Baselines
+
+**TF-IDF (unigrams + bigrams, `sublinear_tf=True`, `min_df=2`) + Logistic Regression (`class_weight="balanced"`, `max_iter=1000`)**
+
+- **Validation grid search (`C` in `[0.1, 1.0, 10.0]`):**
+  - `C=0.1`: accuracy `0.3948`, macro F1 `0.3780`, weighted F1 `0.3822`
+  - `C=1.0`: accuracy `0.4741`, macro F1 `0.4675`, weighted F1 `0.4616`
+  - `C=10.0` *(selected)*: accuracy `0.4966`, macro F1 `0.5019`, weighted F1 `0.4899`
+- **Test set (`n = 581`, evaluated once with `C=10.0`):**
+  - **Accuracy:** `0.4940` (`0.4939759036144578`)
+  - **Macro F1:** `0.5077` (`0.5077171054236642`)
+  - **Weighted F1:** `0.4966` (`0.4965875602567579`)
+
+| Category | Precision | Recall | F1 | Support |
+| :--- | ---: | ---: | ---: | ---: |
+| Billing and Payments | 0.8305 | 0.7903 | 0.8099 | 62 |
+| Customer Service | 0.2464 | 0.2742 | 0.2595 | 62 |
+| General Inquiry | 0.6875 | 0.6471 | 0.6667 | 34 |
+| Human Resources | 0.6944 | 0.5435 | 0.6098 | 46 |
+| IT Support | 0.4231 | 0.3492 | 0.3826 | 63 |
+| Product Support | 0.2459 | 0.2381 | 0.2419 | 63 |
+| Returns and Exchanges | 0.5000 | 0.4603 | 0.4793 | 63 |
+| Sales and Pre-Sales | 0.5429 | 0.6129 | 0.5758 | 62 |
+| Service Outages and Maintenance | 0.7015 | 0.7460 | 0.7231 | 63 |
+| Technical Support | 0.2987 | 0.3651 | 0.3286 | 63 |
+
+Confusion matrix: [`results/baseline_confusion_matrix.png`](results/baseline_confusion_matrix.png) | Raw metrics: [`results/baseline_tfidf.json`](results/baseline_tfidf.json)
 
 ## How to run
 
