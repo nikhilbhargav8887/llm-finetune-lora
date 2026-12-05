@@ -1,0 +1,11 @@
+transformers
+datasets
+peft
+trl
+bitsandbytes
+accelerate
+evaluate
+scikit-learn
+pandas
+wandb
+streamlit

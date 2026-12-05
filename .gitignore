@@ -1,0 +1,12 @@
+data/*
+!data/.gitkeep
+.venv/
+.env
+__pycache__/
+wandb/
+*.pt
+*.bin
+*.safetensors
+checkpoints/
+outputs/
+.DS_Store
