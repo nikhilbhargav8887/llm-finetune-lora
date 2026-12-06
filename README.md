@@ -27,10 +27,12 @@ _TODO: Describe the base model, LoRA/QLoRA configuration, training hyperparamete
 
 **TF-IDF (unigrams + bigrams, `sublinear_tf=True`, `min_df=2`) + Logistic Regression (`class_weight="balanced"`, `max_iter=1000`)**
 
-- **Validation grid search (`C` in `[0.1, 1.0, 10.0]`):**
+- **Validation grid search (`C` in `[0.1, 1.0, 10.0, 30.0, 100.0]`):**
   - `C=0.1`: accuracy `0.3948`, macro F1 `0.3780`, weighted F1 `0.3822`
   - `C=1.0`: accuracy `0.4741`, macro F1 `0.4675`, weighted F1 `0.4616`
   - `C=10.0` *(selected)*: accuracy `0.4966`, macro F1 `0.5019`, weighted F1 `0.4899`
+  - `C=30.0`: accuracy `0.4897`, macro F1 `0.4985`, weighted F1 `0.4841`
+  - `C=100.0`: accuracy `0.4914`, macro F1 `0.5017`, weighted F1 `0.4861`
 - **Test set (`n = 581`, evaluated once with `C=10.0`):**
   - **Accuracy:** `0.4940` (`0.4939759036144578`)
   - **Macro F1:** `0.5077` (`0.5077171054236642`)

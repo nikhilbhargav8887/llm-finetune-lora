@@ -22,7 +22,7 @@ from sklearn.pipeline import Pipeline
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT_DIR / "data"
 RESULTS_DIR = ROOT_DIR / "results"
-C_GRID = [0.1, 1.0, 10.0]
+C_GRID = [0.1, 1.0, 10.0, 30.0, 100.0]
 RANDOM_SEED = 42
 
 
