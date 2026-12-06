@@ -19,7 +19,16 @@ _TODO: Define the support ticket classification problem, target categories, and 
 
 ## Approach
 
-_TODO: Describe the base model, LoRA/QLoRA configuration, training hyperparameters, and evaluation metrics._
+### Training
+
+- **Base model:** `Qwen/Qwen2.5-1.5B-Instruct` (4-bit NF4 double quantization, `fp16` compute dtype on a free Colab `Tesla T4` GPU, compute capability `7.5`)
+- **LoRA configuration:** `r = 16`, `alpha = 32`, `dropout = 0.05`, target modules `q_proj`, `k_proj`, `v_proj`, `o_proj`, `gate_proj`, `up_proj`, `down_proj` (`18,464,768` trainable parameters out of `907,081,216`, `2.0356%`)
+- **Hyperparameters:** `2` epochs (`582` steps), `max_seq_length = 512`, `per_device_train_batch_size = 4`, `gradient_accumulation_steps = 4` (effective batch size `16`), `learning_rate = 2e-4`, cosine scheduler with `0.03` warmup, completion-only loss on the JSON answer, `seed = 42`
+- **Total training time:** `1,936.93s` (~32.3 minutes)
+- **Final training loss:** `0.2606` (`0.26059989113987925`)
+- **Final validation loss:** `0.2019` (`0.20188909769058228`, `eval_mean_token_accuracy = 0.9284`)
+
+Note that token-level loss is low partly because the JSON scaffolding (`{"category": "..."}`) is easy to predict, so true classification quality is measured by test-set evaluation metrics (coming next). Full training metrics are recorded in [`results/train_log.json`](results/train_log.json).
 
 ## Results
 
