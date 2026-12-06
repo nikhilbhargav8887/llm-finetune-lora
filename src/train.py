@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+import inspect
 import json
 import os
 import time
@@ -25,6 +27,28 @@ def load_config(path: Path) -> dict[str, Any]:
     """Load training hyperparameters from YAML."""
     with path.open("r", encoding="utf-8") as f:
         return yaml.safe_load(f)
+
+
+def validate_kwargs(target_cls: Any, kwargs: dict[str, Any], label: str) -> None:
+    """Validate kwargs against a class __init__ signature (and dataclass fields)."""
+    sig = inspect.signature(target_cls.__init__)
+    params = sig.parameters
+    accepts_var_kw = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+    if accepts_var_kw and not dataclasses.is_dataclass(target_cls):
+        return
+
+    allowed = set(params.keys()) - {"self"}
+    if dataclasses.is_dataclass(target_cls):
+        allowed |= {f.name for f in dataclasses.fields(target_cls)}
+
+    unsupported = sorted(set(kwargs.keys()) - allowed)
+    if unsupported:
+        raise ValueError(
+            f"Unsupported argument(s) for {label} ({target_cls.__name__}): "
+            f"{unsupported}. Check the installed library version."
+        )
 
 
 def load_train_val_datasets(data_dir: Path) -> tuple[Any, Any]:
@@ -56,12 +80,14 @@ def main() -> None:
     compute_dtype = torch.bfloat16 if use_bf16 else torch.float16
 
     quant_cfg = cfg["quantization"]
-    bnb_config = BitsAndBytesConfig(
-        load_in_4bit=quant_cfg["load_in_4bit"],
-        bnb_4bit_quant_type=quant_cfg["bnb_4bit_quant_type"],
-        bnb_4bit_use_double_quant=quant_cfg["bnb_4bit_use_double_quant"],
-        bnb_4bit_compute_dtype=compute_dtype,
-    )
+    bnb_kwargs = {
+        "load_in_4bit": quant_cfg["load_in_4bit"],
+        "bnb_4bit_quant_type": quant_cfg["bnb_4bit_quant_type"],
+        "bnb_4bit_use_double_quant": quant_cfg["bnb_4bit_use_double_quant"],
+        "bnb_4bit_compute_dtype": compute_dtype,
+    }
+    validate_kwargs(BitsAndBytesConfig, bnb_kwargs, "BitsAndBytesConfig")
+    bnb_config = BitsAndBytesConfig(**bnb_kwargs)
 
     model_name = cfg["base_model"]
     tokenizer = AutoTokenizer.from_pretrained(model_name, use_fast=True)
@@ -96,39 +122,49 @@ def main() -> None:
     train_cfg = cfg["training"]
     output_dir = str(ROOT_DIR / cfg["output_dir"])
 
-    sft_config = SFTConfig(
-        output_dir=output_dir,
-        max_length=cfg["max_seq_length"],
-        completion_only_loss=True,
-        num_train_epochs=train_cfg["num_train_epochs"],
-        per_device_train_batch_size=train_cfg["per_device_train_batch_size"],
-        per_device_eval_batch_size=train_cfg["per_device_eval_batch_size"],
-        gradient_accumulation_steps=train_cfg["gradient_accumulation_steps"],
-        learning_rate=train_cfg["learning_rate"],
-        warmup_ratio=train_cfg["warmup_ratio"],
-        lr_scheduler_type=train_cfg["lr_scheduler_type"],
-        seed=cfg["seed"],
-        bf16=use_bf16,
-        fp16=not use_bf16,
-        gradient_checkpointing=True,
-        gradient_checkpointing_kwargs={"use_reentrant": False},
-        eval_strategy="epoch",
-        save_strategy="epoch",
-        load_best_model_at_end=True,
-        metric_for_best_model="eval_loss",
-        greater_is_better=False,
-        save_total_limit=train_cfg["save_total_limit"],
-        logging_steps=train_cfg["logging_steps"],
-        report_to=report_to,
-    )
+    sft_fields = {f.name for f in dataclasses.fields(SFTConfig)} if dataclasses.is_dataclass(SFTConfig) else set(inspect.signature(SFTConfig.__init__).parameters.keys())
+    sft_kwargs: dict[str, Any] = {
+        "output_dir": output_dir,
+        "max_length": cfg["max_seq_length"],
+        "completion_only_loss": True,
+        "num_train_epochs": train_cfg["num_train_epochs"],
+        "per_device_train_batch_size": train_cfg["per_device_train_batch_size"],
+        "per_device_eval_batch_size": train_cfg["per_device_eval_batch_size"],
+        "gradient_accumulation_steps": train_cfg["gradient_accumulation_steps"],
+        "learning_rate": train_cfg["learning_rate"],
+        "lr_scheduler_type": train_cfg["lr_scheduler_type"],
+        "seed": cfg["seed"],
+        "bf16": use_bf16,
+        "fp16": not use_bf16,
+        "gradient_checkpointing": True,
+        "gradient_checkpointing_kwargs": {"use_reentrant": False},
+        "eval_strategy": "epoch",
+        "save_strategy": "epoch",
+        "load_best_model_at_end": True,
+        "metric_for_best_model": "eval_loss",
+        "greater_is_better": False,
+        "save_total_limit": train_cfg["save_total_limit"],
+        "logging_steps": train_cfg["logging_steps"],
+        "report_to": report_to,
+    }
+    # In transformers >= 5.0, warmup_ratio was removed and warmup_steps accepts a float < 1.0 as a ratio.
+    if "warmup_ratio" in sft_fields:
+        sft_kwargs["warmup_ratio"] = train_cfg["warmup_ratio"]
+    else:
+        sft_kwargs["warmup_steps"] = float(train_cfg["warmup_ratio"])
 
-    trainer = SFTTrainer(
-        model=model,
-        args=sft_config,
-        train_dataset=train_ds,
-        eval_dataset=val_ds,
-        processing_class=tokenizer,
-    )
+    validate_kwargs(SFTConfig, sft_kwargs, "SFTConfig")
+    sft_config = SFTConfig(**sft_kwargs)
+
+    trainer_kwargs = {
+        "model": model,
+        "args": sft_config,
+        "train_dataset": train_ds,
+        "eval_dataset": val_ds,
+        "processing_class": tokenizer,
+    }
+    validate_kwargs(SFTTrainer, trainer_kwargs, "SFTTrainer")
+    trainer = SFTTrainer(**trainer_kwargs)
 
     start_time = time.time()
     train_result = trainer.train()

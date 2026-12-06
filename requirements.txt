@@ -1,11 +1,14 @@
-transformers
-datasets
-peft
-trl
-bitsandbytes
-accelerate
+# Pinned to mutually compatible versions tested for Colab T4 GPU (Python 3.12/3.13 + torch>=2.6)
+# to prevent breaking API changes across transformers, trl, peft, accelerate, and bitsandbytes.
+transformers==5.26.0
+datasets==5.2.0
+peft==0.22.0
+trl==1.19.0
+bitsandbytes==0.50.2
+accelerate==1.16.0
 evaluate
 scikit-learn
 pandas
 wandb
 streamlit
+pyyaml
