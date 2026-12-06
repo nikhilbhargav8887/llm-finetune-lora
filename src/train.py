@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import dataclasses
 import inspect
 import json
@@ -102,6 +103,33 @@ def count_trainable_parameters(model: torch.nn.Module) -> dict[str, Any]:
     }
 
 
+def cast_trainable_params_to_fp32_and_verify(model: torch.nn.Module) -> None:
+    """Cast all trainable params to fp32 (undoing TRL's QLoRA bf16 cast) and verify."""
+    for _, param in model.named_parameters():
+        if param.requires_grad and param.dtype != torch.float32:
+            param.data = param.data.to(torch.float32)
+
+    trainable_by_dtype: Counter[str] = Counter()
+    frozen_samples: list[tuple[str, str]] = []
+    for name, param in model.named_parameters():
+        if param.requires_grad:
+            trainable_by_dtype[str(param.dtype)] += param.numel()
+        elif len(frozen_samples) < 5:
+            frozen_samples.append((name, str(param.dtype)))
+
+    print("\n=== Parameter Dtype Summary (before trainer.train) ===")
+    print("Trainable parameters by dtype:", dict(trainable_by_dtype))
+    print("Sample frozen layers:")
+    for name, dtype_str in frozen_samples:
+        print(f"  {name}: {dtype_str}")
+
+    non_fp32 = {dt: cnt for dt, cnt in trainable_by_dtype.items() if dt != "torch.float32"}
+    if non_fp32:
+        raise RuntimeError(
+            f"Expected all trainable parameters to be torch.float32, but found: {non_fp32}"
+        )
+
+
 def main() -> None:
     args = parse_args()
     cfg = load_config(CONFIG_PATH)
@@ -127,11 +155,13 @@ def main() -> None:
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
+    from_pretrained_params = inspect.signature(AutoModelForCausalLM.from_pretrained).parameters
+    dtype_kwarg = "dtype" if "dtype" in from_pretrained_params else "torch_dtype"
     model = AutoModelForCausalLM.from_pretrained(
         model_name,
         quantization_config=bnb_config,
-        torch_dtype=compute_dtype,
         device_map="auto",
+        **{dtype_kwarg: compute_dtype},
     )
     model.config.use_cache = False
     model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
@@ -147,11 +177,6 @@ def main() -> None:
     )
     model = get_peft_model(model, peft_config)
 
-    # Keep trainable LoRA weights in fp32 so fp16 GradScaler does not fail to unscale fp16 gradients.
-    for param in model.parameters():
-        if param.requires_grad and param.dtype != torch.float32:
-            param.data = param.data.to(torch.float32)
-
     param_stats = count_trainable_parameters(model)
     model.print_trainable_parameters()
 
@@ -162,8 +187,6 @@ def main() -> None:
     output_dir = str(ROOT_DIR / cfg["output_dir"])
     is_smoke_test = args.max_steps is not None and args.max_steps > 0
 
-    # Note: TRL 1.19 SFTTrainer always uses its fused LM head (chunked_logprob.py),
-    # which reads autocast dtype; setting fp16=True / bf16=False on T4 keeps it in fp16.
     sft_fields = (
         {f.name for f in dataclasses.fields(SFTConfig)}
         if dataclasses.is_dataclass(SFTConfig)
@@ -215,6 +238,10 @@ def main() -> None:
     }
     validate_kwargs(SFTTrainer, trainer_kwargs, "SFTTrainer")
     trainer = SFTTrainer(**trainer_kwargs)
+
+    # TRL's SFTTrainer.__init__ casts quantized model trainable params to bf16;
+    # restore them to fp32 right before training so fp16 GradScaler can unscale them.
+    cast_trainable_params_to_fp32_and_verify(trainer.model)
 
     start_time = time.time()
     train_result = trainer.train()
