@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import inspect
 import json
@@ -23,10 +24,37 @@ DATA_DIR = ROOT_DIR / "data"
 RESULTS_DIR = ROOT_DIR / "results"
 
 
+def parse_args() -> argparse.Namespace:
+    """Parse optional CLI flags (e.g., --max_steps 5 for a quick smoke test)."""
+    parser = argparse.ArgumentParser(description="QLoRA fine-tuning for ticket classification.")
+    parser.add_argument(
+        "--max_steps",
+        type=int,
+        default=None,
+        help="Optional max training steps (e.g., 5 for a smoke test).",
+    )
+    return parser.parse_args()
+
+
 def load_config(path: Path) -> dict[str, Any]:
     """Load training hyperparameters from YAML."""
     with path.open("r", encoding="utf-8") as f:
         return yaml.safe_load(f)
+
+
+def detect_compute_dtype() -> tuple[str, tuple[int, int], bool, torch.dtype]:
+    """Select bf16 only on Ampere+ (compute capability >= 8.0), otherwise fp16."""
+    if torch.cuda.is_available():
+        major, minor = torch.cuda.get_device_capability(0)
+        gpu_name = torch.cuda.get_device_name(0)
+        use_bf16 = major >= 8
+    else:
+        major, minor = (0, 0)
+        gpu_name = "CPU"
+        use_bf16 = False
+
+    compute_dtype = torch.bfloat16 if use_bf16 else torch.float16
+    return gpu_name, (major, minor), use_bf16, compute_dtype
 
 
 def validate_kwargs(target_cls: Any, kwargs: dict[str, Any], label: str) -> None:
@@ -75,9 +103,14 @@ def count_trainable_parameters(model: torch.nn.Module) -> dict[str, Any]:
 
 
 def main() -> None:
+    args = parse_args()
     cfg = load_config(CONFIG_PATH)
-    use_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
-    compute_dtype = torch.bfloat16 if use_bf16 else torch.float16
+
+    gpu_name, (major, minor), use_bf16, compute_dtype = detect_compute_dtype()
+    dtype_label = "bf16" if use_bf16 else "fp16"
+    print(f"GPU: {gpu_name} | Compute capability: {major}.{minor} | Chosen dtype: {dtype_label}")
+    if args.max_steps is not None:
+        print(f"Smoke test mode: max_steps={args.max_steps}")
 
     quant_cfg = cfg["quantization"]
     bnb_kwargs = {
@@ -97,6 +130,7 @@ def main() -> None:
     model = AutoModelForCausalLM.from_pretrained(
         model_name,
         quantization_config=bnb_config,
+        torch_dtype=compute_dtype,
         device_map="auto",
     )
     model.config.use_cache = False
@@ -113,6 +147,11 @@ def main() -> None:
     )
     model = get_peft_model(model, peft_config)
 
+    # Keep trainable LoRA weights in fp32 so fp16 GradScaler does not fail to unscale fp16 gradients.
+    for param in model.parameters():
+        if param.requires_grad and param.dtype != torch.float32:
+            param.data = param.data.to(torch.float32)
+
     param_stats = count_trainable_parameters(model)
     model.print_trainable_parameters()
 
@@ -121,8 +160,15 @@ def main() -> None:
     report_to = "wandb" if os.environ.get("WANDB_API_KEY") else "none"
     train_cfg = cfg["training"]
     output_dir = str(ROOT_DIR / cfg["output_dir"])
+    is_smoke_test = args.max_steps is not None and args.max_steps > 0
 
-    sft_fields = {f.name for f in dataclasses.fields(SFTConfig)} if dataclasses.is_dataclass(SFTConfig) else set(inspect.signature(SFTConfig.__init__).parameters.keys())
+    # Note: TRL 1.19 SFTTrainer always uses its fused LM head (chunked_logprob.py),
+    # which reads autocast dtype; setting fp16=True / bf16=False on T4 keeps it in fp16.
+    sft_fields = (
+        {f.name for f in dataclasses.fields(SFTConfig)}
+        if dataclasses.is_dataclass(SFTConfig)
+        else set(inspect.signature(SFTConfig.__init__).parameters.keys())
+    )
     sft_kwargs: dict[str, Any] = {
         "output_dir": output_dir,
         "max_length": cfg["max_seq_length"],
@@ -138,15 +184,19 @@ def main() -> None:
         "fp16": not use_bf16,
         "gradient_checkpointing": True,
         "gradient_checkpointing_kwargs": {"use_reentrant": False},
-        "eval_strategy": "epoch",
-        "save_strategy": "epoch",
-        "load_best_model_at_end": True,
-        "metric_for_best_model": "eval_loss",
-        "greater_is_better": False,
+        "eval_strategy": "no" if is_smoke_test else "epoch",
+        "save_strategy": "no" if is_smoke_test else "epoch",
+        "load_best_model_at_end": not is_smoke_test,
         "save_total_limit": train_cfg["save_total_limit"],
-        "logging_steps": train_cfg["logging_steps"],
+        "logging_steps": 1 if is_smoke_test else train_cfg["logging_steps"],
         "report_to": report_to,
     }
+    if not is_smoke_test:
+        sft_kwargs["metric_for_best_model"] = "eval_loss"
+        sft_kwargs["greater_is_better"] = False
+    else:
+        sft_kwargs["max_steps"] = args.max_steps
+
     # In transformers >= 5.0, warmup_ratio was removed and warmup_steps accepts a float < 1.0 as a ratio.
     if "warmup_ratio" in sft_fields:
         sft_kwargs["warmup_ratio"] = train_cfg["warmup_ratio"]
@@ -171,8 +221,9 @@ def main() -> None:
     total_time_sec = time.time() - start_time
 
     eval_metrics = trainer.evaluate()
-    trainer.save_model(output_dir)
-    tokenizer.save_pretrained(output_dir)
+    if not is_smoke_test:
+        trainer.save_model(output_dir)
+        tokenizer.save_pretrained(output_dir)
 
     print(f"\nTotal training time: {total_time_sec:.2f}s ({total_time_sec / 60:.2f} min)")
     print(f"Final training loss:   {train_result.training_loss:.4f}")
@@ -181,7 +232,10 @@ def main() -> None:
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     log_payload = {
         "base_model": model_name,
-        "compute_dtype": "bfloat16" if use_bf16 else "float16",
+        "gpu_name": gpu_name,
+        "compute_capability": f"{major}.{minor}",
+        "compute_dtype": dtype_label,
+        "smoke_test_max_steps": args.max_steps,
         "report_to": report_to,
         "trainable_parameters": param_stats,
         "total_training_time_seconds": round(total_time_sec, 2),
