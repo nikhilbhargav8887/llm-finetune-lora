@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import joblib
 import matplotlib.pyplot as plt
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -21,6 +22,7 @@ from sklearn.pipeline import Pipeline
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT_DIR / "data"
+MODELS_DIR = ROOT_DIR / "models"
 RESULTS_DIR = ROOT_DIR / "results"
 C_GRID = [0.1, 1.0, 10.0, 30.0, 100.0]
 RANDOM_SEED = 42
@@ -218,8 +220,14 @@ def main() -> None:
     }
     json_path = RESULTS_DIR / "baseline_tfidf.json"
     json_path.write_text(json.dumps(metrics_payload, indent=2), encoding="utf-8")
+
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    model_path = MODELS_DIR / "tfidf.joblib"
+    joblib.dump(best_model, model_path)
+
     print(f"\nSaved confusion matrix to {cm_path}")
     print(f"Saved metrics to {json_path}")
+    print(f"Saved TF-IDF pipeline to {model_path}")
 
 
 if __name__ == "__main__":
