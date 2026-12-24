@@ -32,6 +32,21 @@ Note that token-level loss is low partly because the JSON scaffolding (`{"catego
 
 ## Results
 
+### Test-Set Model Comparison (`n = 581`)
+
+| Model | Accuracy | Macro F1 | Weighted F1 | Format / Label Validity |
+| :--- | ---: | ---: | ---: | ---: |
+| TF-IDF + LogisticRegression | 0.4940 | 0.5077 | 0.4966 | N/A |
+| Qwen2.5-1.5B-Instruct (Base, Zero-Shot — strict JSON) | 0.0034 | 0.0062 | 0.0067 | 0.0207 (JSON valid) |
+| Qwen2.5-1.5B-Instruct (Base, Zero-Shot — lenient text match) | 0.1497 | 0.1660 | 0.1714 | 0.5938 (label matched) |
+| Qwen2.5-1.5B-Instruct (QLoRA Fine-Tuned — strict JSON) | 0.3614 | 0.3506 | 0.3614 | 0.9983 (JSON valid) |
+
+*(Note: For the lenient base-model score, the predicted label is the first valid category name appearing case-insensitively in the raw generated text, ignoring JSON formatting.)*
+
+**Interpretation:** QLoRA fine-tuning reliably taught the 1.5B model the required JSON output schema (`99.83%` valid JSON vs. `2.07%` zero-shot) and substantially outperformed the zero-shot base model even under lenient text matching (`0.3506` vs. `0.1660` macro F1). However, the classical TF-IDF + Logistic Regression baseline still outperformed the fine-tuned LLM (`0.5077` vs. `0.3506` macro F1). This gap is driven by several factors: first, many tickets in the dataset have overlapping or noisy queue labels (for example, technical/integration issues split across `Technical Support`, `IT Support`, `Product Support`, and `Customer Service`, or software/security tickets labeled `Human Resources` or `Billing and Payments`); second, the fine-tuned model over-predicts `Sales and Pre-Sales` (`114` vs. `62` true), `Technical Support` (`105` vs. `63`), and `IT Support` (`89` vs. `63`) at the expense of `Returns and Exchanges` and `Human Resources`; and third, a 1.5B model trained for only 2 epochs (~582 steps) on 4,642 examples with a generative next-token objective has less direct discriminative supervision than a regularized linear classifier over n-gram features.
+
+Full evaluation metrics: [`results/eval_results.json`](results/eval_results.json) | Confusion matrix: [`results/finetuned_confusion_matrix.png`](results/finetuned_confusion_matrix.png) | Error analysis: [`results/error_analysis.md`](results/error_analysis.md)
+
 ### Baselines
 
 **TF-IDF (unigrams + bigrams, `sublinear_tf=True`, `min_df=2`) + Logistic Regression (`class_weight="balanced"`, `max_iter=1000`)**
